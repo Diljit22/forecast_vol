@@ -26,10 +26,12 @@ from forecast_vol.attention.data import (
     load_attention_config,
     load_history,
     purged_chrono_split,
+    select_feature_columns,
 )
 from forecast_vol.attention.model import ForecastMLP
 from forecast_vol.baselines import fit_har, persistence_forecast, predict_har
-from forecast_vol.metrics import EPS, nonoverlapping_mask, qlike, rmse
+from forecast_vol.enrich import enrich_forecast_frame
+from forecast_vol.metrics import EPS, clip_variance, nonoverlapping_mask, qlike, rmse
 from forecast_vol.paths import repo_path
 
 log = logging.getLogger(__name__.split(".")[-1])
@@ -142,6 +144,25 @@ def predict_mlp(
     return np.concatenate(preds) if preds else np.array([], dtype=np.float64)
 
 
+def select_blend_weight(
+    y_val: np.ndarray,
+    har_val: np.ndarray,
+    mlp_val: np.ndarray,
+    rmse_slack: float = 0.02,
+) -> float:
+    """Choose a HAR/MLP blend on validation QLIKE with a small RMSE guardrail."""
+    har_rmse = rmse(y_val, har_val)
+    best_w, best_score = 0.0, qlike(y_val, har_val)
+    for weight in np.linspace(0.0, 1.0, 11):
+        pred = clip_variance(weight * mlp_val + (1.0 - weight) * har_val)
+        if rmse(y_val, pred) > har_rmse * (1.0 + rmse_slack):
+            continue
+        score = qlike(y_val, pred)
+        if score < best_score:
+            best_w, best_score = float(weight), score
+    return best_w
+
+
 def evaluate_split(
     raw_test: pd.DataFrame,
     scaled_test: pd.DataFrame,
@@ -193,7 +214,7 @@ def plot_one_ticker(
 
     plt.figure(figsize=(10, 4), dpi=110)
     plt.plot(plot_t, plot_y, label="realized", lw=1.0)
-    plt.plot(plot_t, plot_p, label="mlp", lw=1.0)
+    plt.plot(plot_t, plot_p, label="forecast", lw=1.0)
     plt.legend()
     plt.title(f"{ticker} test-set forward realized variance")
     plt.xlabel("UTC time")
@@ -210,11 +231,16 @@ def train_and_evaluate(debug: bool = False) -> pd.DataFrame:
 
     cfg = load_attention_config()
     history = load_history()
-    df, feats, tgt = build_dataset()
+    df, _, tgt = build_dataset()
     raw_tr, raw_va, raw_te = purged_chrono_split(
         df, lookahead=int(cfg["data"]["lookahead"])
     )
-    feats = drop_constant_features(raw_tr, feats)
+    har_model, _ = fit_har(raw_tr, history=history)
+    train_end = raw_tr["t"].max()
+    raw_tr = enrich_forecast_frame(raw_tr, history, train_end, har_model)
+    raw_va = enrich_forecast_frame(raw_va, history, train_end, har_model)
+    raw_te = enrich_forecast_frame(raw_te, history, train_end, har_model)
+    feats = drop_constant_features(raw_tr, select_feature_columns(raw_tr))
     log.info(
         "Split -> train:%d  val:%d  test:%d",
         len(raw_tr),
@@ -225,29 +251,30 @@ def train_and_evaluate(debug: bool = False) -> pd.DataFrame:
     (tr_df, va_df, te_df), _, _ = fit_preprocessors(
         raw_tr, [raw_tr, raw_va, raw_te], feats
     )
-    har_model, _ = fit_har(raw_tr, history=history)
     model = train_mlp(tr_df, va_df, feats, tgt, cfg)
     device = _device(cfg)
 
     lookahead = int(cfg["data"]["lookahead"])
-    metrics = evaluate_split(
-        raw_te,
-        te_df,
-        feats,
-        tgt,
-        model,
-        har_model,
-        lookahead,
-        device,
-        history=history,
-    )
+    har_va = predict_har(har_model, raw_va, history=history)
+    mlp_va = predict_mlp(model, va_df, feats, tgt, device)
+    blend_w = select_blend_weight(raw_va[tgt].to_numpy(), har_va, mlp_va)
+    log.info("Validation blend weight on MLP: %.2f", blend_w)
+
     y = raw_te[tgt].to_numpy()
-    mlp_pred = predict_mlp(model, te_df, feats, tgt, device)
+    har_te = predict_har(har_model, raw_te, history=history)
+    mlp_te = predict_mlp(model, te_df, feats, tgt, device)
+    stacked = clip_variance(blend_w * mlp_te + (1.0 - blend_w) * har_te)
     forecasts = {
         "persistence": persistence_forecast(raw_te, lookahead, history=history),
-        "har": predict_har(har_model, raw_te, history=history),
-        "mlp": mlp_pred,
+        "har": har_te,
+        "har_mlp": stacked,
     }
+    metrics = pd.DataFrame(
+        [
+            {"model": name, "rmse": rmse(y, pred), "qlike": qlike(y, pred)}
+            for name, pred in forecasts.items()
+        ]
+    )
     mask = nonoverlapping_mask(raw_te, lookahead).to_numpy()
     independent = pd.DataFrame(
         [
@@ -282,7 +309,7 @@ def train_and_evaluate(debug: bool = False) -> pd.DataFrame:
         ticker = "series"
     plot_one_ticker(
         raw_te,
-        mlp_pred,
+        stacked,
         ticker,
         report_dir / "time_series.png",
     )

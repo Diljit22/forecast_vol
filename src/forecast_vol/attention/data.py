@@ -41,6 +41,8 @@ DROP_FEATURES = {
     "vwap",
     "rv_fwd",
     "label_end_t",
+    "regime",
+    "regime_ok",
     "datetime",
     "dt",
     "day",
@@ -176,7 +178,9 @@ def load_history(parquet_path: Path | None = None) -> pd.DataFrame:
     cfg = load_attention_config()
     history_src = repo_path("data", "interim", "history.parquet")
     src = parquet_path or (
-        history_src if history_src.exists() else repo_path(cfg["paths"]["basic_parquet"])
+        history_src
+        if history_src.exists()
+        else repo_path(cfg["paths"]["basic_parquet"])
     )
     if not src.exists():
         raise FileNotFoundError(

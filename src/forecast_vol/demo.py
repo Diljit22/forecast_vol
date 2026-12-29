@@ -1,7 +1,7 @@
-"""Sample-path demo: features, baselines, MLP, metrics table, one plot.
+"""Sample-path demo: features, baselines, HAR-MLP, metrics table, one plot.
 
 This command uses only the committed files under data/sample/. It does not
-download Polygon data and does not require the full-study parquet files.
+download market data and does not require the full-study parquet files.
 """
 
 from __future__ import annotations
@@ -23,9 +23,15 @@ from forecast_vol.attention.data import (
     purged_chrono_split,
     select_feature_columns,
 )
-from forecast_vol.attention.train import plot_one_ticker, predict_mlp, train_mlp
+from forecast_vol.attention.train import (
+    plot_one_ticker,
+    predict_mlp,
+    select_blend_weight,
+    train_mlp,
+)
 from forecast_vol.baselines import fit_har, persistence_forecast, predict_har
-from forecast_vol.metrics import nonoverlapping_mask, qlike, rmse
+from forecast_vol.enrich import enrich_forecast_frame
+from forecast_vol.metrics import clip_variance, nonoverlapping_mask, qlike, rmse
 from forecast_vol.paths import repo_path
 from forecast_vol.preprocess.basic_features import PIPE, set_calendar
 from forecast_vol.preprocess.calendar import load_calendar
@@ -118,21 +124,30 @@ def run_demo(output_dir: Path | None = None) -> pd.DataFrame:
         test_frac=float(cfg["split"]["test_frac"]),
         lookahead=LOOKAHEAD,
     )
+    har_model, _ = fit_har(raw_tr, history=history)
+    train_end = raw_tr["t"].max()
+    raw_tr = enrich_forecast_frame(raw_tr, history, train_end, har_model)
+    raw_va = enrich_forecast_frame(raw_va, history, train_end, har_model)
+    raw_te = enrich_forecast_frame(raw_te, history, train_end, har_model)
     features = drop_constant_features(raw_tr, select_feature_columns(raw_tr))
     (tr_df, va_df, te_df), _, _ = fit_preprocessors(
         raw_tr, [raw_tr, raw_va, raw_te], features
     )
 
-    har_model, _ = fit_har(raw_tr, history=history)
     model = train_mlp(tr_df, va_df, features, target, cfg)
     device = "cpu"
-    mlp_pred = predict_mlp(model, te_df, features, target, device)
+    har_va = predict_har(har_model, raw_va, history=history)
+    mlp_va = predict_mlp(model, va_df, features, target, device)
+    blend_w = select_blend_weight(raw_va[target].to_numpy(), har_va, mlp_va)
+    har_te = predict_har(har_model, raw_te, history=history)
+    mlp_te = predict_mlp(model, te_df, features, target, device)
+    stacked = clip_variance(blend_w * mlp_te + (1.0 - blend_w) * har_te)
 
     y = raw_te[target].to_numpy()
     forecasts = {
         "persistence": persistence_forecast(raw_te, LOOKAHEAD, history=history),
-        "har": predict_har(har_model, raw_te, history=history),
-        "mlp": mlp_pred,
+        "har": har_te,
+        "har_mlp": stacked,
     }
     rows = [
         {"model": name, "rmse": rmse(y, pred), "qlike": qlike(y, pred)}
@@ -173,7 +188,7 @@ def run_demo(output_dir: Path | None = None) -> pd.DataFrame:
         if PLOT_TICKER in set(raw_te["ticker"])
         else str(raw_te["ticker"].iloc[0])
     )
-    plot_one_ticker(raw_te, mlp_pred, plot_ticker, out_dir / "time_series.png")
+    plot_one_ticker(raw_te, stacked, plot_ticker, out_dir / "time_series.png")
     log.info("Wrote %s and %s", out_dir / "metrics.csv", out_dir / "time_series.png")
     return metrics
 

@@ -28,16 +28,16 @@ hpo:
     epochs      : [3, 5]
 
 attention:
-  hidden_dim              : 32
+  hidden_dim              : 64
   n_layers                : 2
-  dropout                 : 0.1
-  lr                      : 0.001
-  batch_size              : 256
-  epochs                  : 12
-  early_stopping_patience : 4
+  dropout                 : 0.05
+  lr                      : 0.002
+  batch_size              : 512
+  epochs                  : 20
+  early_stopping_patience : 5
   device                  : cpu
 
 final_train:
-  epochs : 12
-  batch  : 256
+  epochs : 20
+  batch  : 512
   device : cpu
