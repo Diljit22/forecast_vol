@@ -2,13 +2,14 @@
 #
 #   make dev-install   : pip install -e ".[dev]"
 #   make test          : pytest
-#   make demo          : sample features, baselines, MLP, metrics, plot
-#   make pipeline      : optional full-study path (needs Polygon CSVs)
+#   make demo          : sample features, baselines, HAR-MLP, metrics, plot
+#   make download      : Alpaca minute bars into data/raw
+#   make pipeline      : optional full-study path (needs minute CSVs)
 
 PY      ?= python
 ARGS    ?=
 
-.PHONY: help dev-install lint typecheck test demo \
+.PHONY: help dev-install lint typecheck test demo download \
 		build-sessions \
         restrict resample build-dataset preprocess \
         hmm gnn gnn-snapshots synergy \
@@ -21,13 +22,14 @@ help:
 	@echo "  dev-install     : pip install -e \".[dev]\""
 	@echo "  test            : pytest -q"
 	@echo "  demo            : run the committed sample demo"
+	@echo "  download        : fetch Alpaca minute bars into data/raw"
 	@echo "  lint            : Ruff autofix + re-lint"
 	@echo "  typecheck       : mypy --strict"
 	@echo ""
-	@echo "Real-data forecast path (Polygon-style CSVs required):"
+	@echo "Real-data forecast path (minute CSVs required):"
 	@echo "  build-sessions  : create NYSE active-session JSON"
 	@echo "  preprocess      : minute-level cleaning and feature engineering"
-	@echo "  attention       : purged train/eval of persistence, HAR-style, MLP"
+	@echo "  attention       : purged train/eval of persistence, HAR-style, HAR-MLP"
 	@echo "  forecast        : build-sessions -> preprocess -> attention"
 	@echo "  pipeline        : same as forecast"
 	@echo ""
@@ -50,6 +52,9 @@ test:
 
 demo:
 	$(PY) -m forecast_vol.demo $(ARGS)
+
+download:
+	$(PY) scripts/download_alpaca.py $(ARGS)
 
 build-sessions:
 	$(PY) -m forecast_vol.market.build_sessions $(ARGS)

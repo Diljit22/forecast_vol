@@ -4,7 +4,7 @@ Minute-level realized-volatility forecasting in Python.
 
 The pipeline builds NYSE-session minute features, defines a forward
 realized-variance target, and evaluates persistence, a HAR-style baseline,
-and a row-wise feature MLP on a purged chronological split.
+and a HAR-MLP forecast on a purged chronological split.
 
 A small committed sample is included so the demo can be run without
 downloading market data. A real-bar study uses the same protocol through
@@ -31,27 +31,32 @@ pytest
 python -m forecast_vol.demo
 ```
 
-The demo reads `data/sample/`, builds minute features, trains the MLP, and
-prints RMSE and QLIKE for persistence, the HAR-style baseline, and the MLP.
+The demo reads `data/sample/`, builds minute features, trains the HAR-MLP
+forecast, and prints RMSE and QLIKE for persistence, the HAR-style baseline,
+and the HAR-MLP forecast.
 It also writes `reports/demo/time_series.png` for one ticker.
 
-The included sample is a small runnable dataset. It is not a substitute for
-a market-data evaluation. Real bars go through `make pipeline`.
+The included sample is a small runnable dataset. On that sample the
+HAR-style baseline can still win. Real bars go through `make pipeline`.
 
 ## Real bars
 
 ```bash
-# data/raw/<year>/{stock,etf}/<TICKER>_1m.csv
+cp .env.example .env
+# fill APCA_API_KEY_ID and APCA_API_SECRET_KEY
+python scripts/download_alpaca.py
 make pipeline
 ```
 
-`make pipeline` builds the NYSE calendar, restricts and resamples the raw
-bars, writes minute features, then trains and evaluates the same three
-models with the purged split. HMM, GCN, EGARCH, and roughness fits are
-optional extras. They are not required for the forecast.
+`download_alpaca.py` writes Alpaca SIP minute bars to
+`data/raw/<year>/{stock,etf}/<TICKER>_1m.csv`. `make pipeline` then builds
+the NYSE calendar, restricts and resamples the raw bars, writes minute
+features, and trains and evaluates the same three models with the purged
+split. The forecast path uses HAR windows, SPY/QQQ market state when those
+tickers are present, rolling correlation to SPY, and a train-fitted
+volatility regime. A full GCN embedding is not used.
 
-Place Polygon-style files as `data/raw/<year>/{stock,etf}/<TICKER>_1m.csv`.
-See `data/README`.
+See `data/README` for the file layout.
 
 ## Target, features, and split
 
@@ -95,22 +100,40 @@ same 30-minute target window.
 * **Persistence**: trailing 30-minute realized variance.
 * **HAR-style**: OLS of `rv_fwd` on trailing 5-, 30-, and 120-minute realized
   variance.
-* **Feature MLP**: a row-wise network that predicts log realized variance and
-  returns `exp(log variance)`. Forecasts are finite and non-negative. The
-  model does not consume a time window. Training batches stay in
+* **HAR-MLP**: a row-wise network that predicts log realized variance from
+  the minute features plus the HAR forecast, market features, SPY
+  correlation, and a train-fitted volatility regime. The published forecast
+  is a validation-chosen blend of that network and the HAR-style baseline.
+  Forecasts are finite and non-negative. Training batches stay in
   chronological order.
 
 ## Optional research layers
 
-These modules remain in the package. They are not part of the forecast path.
+These modules remain in the package.
 
 * Wavelet fractal dimension summarizes roughness of the realized-variance
   path.
 * Log-RV roughness `H` is estimated from moment scaling of log-RV increments.
 * EGARCH fits that land on a boundary are flagged with `garch_boundary` and
   are not treated as clean features.
-* The 3-state HMM and rolling GCN are experimental. Their outputs are not
-  used by the forecast model.
+* The rolling GCN remains experimental and is not used by the forecast model.
+* Volatility regimes used by the forecast are fit on the training split only
+  and assigned from the current bar, so later minutes cannot relabel earlier
+  ones.
+
+## Real-bar result
+
+On 2026 minute bars for the 11-ticker universe, with the purged split:
+
+| model | RMSE | QLIKE |
+| --- | ---: | ---: |
+| persistence | 5.38e-05 | 0.227 |
+| HAR-style | 4.97e-05 | 0.207 |
+| HAR-MLP | 5.07e-05 | 0.193 |
+
+HAR-style has the lowest RMSE. HAR-MLP has the lowest QLIKE, which is the
+loss used for variance forecasts. The sample demo is a smaller dataset and
+is not a substitute for this table.
 
 ## Tests
 
@@ -120,7 +143,7 @@ pytest
 
 The suite checks the forward target, train-only scaling, non-negative
 forecasts, persistence timing, calendar-free imports, chronological splits,
-and the label embargo.
+the label embargo, and causal regime labels.
 
 GitHub Actions installs the package on Python 3.12 and runs `pytest`.
 
@@ -130,6 +153,7 @@ GitHub Actions installs the package on Python 3.12 and runs `pytest`.
 src/forecast_vol/     importable package
 configs/              YAML configs
 data/sample/          committed minute sample for the demo
+scripts/              Alpaca download helper
 tests/                pytest suite
 ```
 
