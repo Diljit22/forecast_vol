@@ -1,4 +1,24 @@
-# Note on data
+# Data
 
-Data lives here but is .gitignored.  
-Run `make restrict` etc. after you download raw CSVs from Polygon.
+## Sample
+
+`data/sample/` contains a small minute-bar sample and the NYSE session rows
+that sample needs:
+
+- `SPY_1m.csv`, `AAPL_1m.csv`
+- `calendar.json`
+
+The sample is enough to run `python -m forecast_vol.demo`. No Polygon
+credentials are required.
+
+## Real bars
+
+To evaluate the model on market data:
+
+1. Download minute bars and name them `<TICKER>_1m.csv`.
+2. Place them under `data/raw/<year>/stock/` or `data/raw/<year>/etf/`.
+3. Run `make pipeline`.
+
+`data/external/market_hours/exceptions.yaml` is committed so
+`make build-sessions` can build the 2023-2024 calendar. Generated files
+under `data/raw/`, `data/interim/`, and `data/processed/` are gitignored.
