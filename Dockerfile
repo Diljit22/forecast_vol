@@ -1,10 +1,7 @@
-# --------------------------------------------------------------------------- #
-# forecast_vol; CPU-only container image
-# --------------------------------------------------------------------------- #
+# CPU-only container image for the sample demo.
 # Build:  docker build -t forecast_vol .
-# Run :  docker run --rm -v "$PWD/data:/app/data" forecast_vol make pipeline
-# --------------------------------------------------------------------------- #
-FROM python:3.13-slim AS base
+# Run :   docker run --rm forecast_vol
+FROM python:3.12-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -12,7 +9,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# ---- 1. OS build deps ----------------------------------------------------- #
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         build-essential \
@@ -24,19 +20,13 @@ RUN apt-get update && \
         liblapack-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- 2. copy metadata *only*  (better cache hits) ------------------------ #
-COPY pyproject.toml ./
-
-# ---- 3. install runtime deps --------------------------------------------- #
-RUN python -m pip install --upgrade pip setuptools wheel \
- && python -m pip install --config-settings editable=false .
-
-# ---- 4. now add the source tree & configs -------------------------------- #
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 COPY configs ./configs
-COPY Makefile .
+COPY data/sample ./data/sample
+COPY Makefile ./
 
-# ---- 5. sane default cmd -------------------------------------------------- #
-# (Drop into an interactive shell by default; users can still run
-#  `docker ... forecast_vol make pipeline` verbatim.)
-CMD ["python", "-m", "forecast_vol.market.build_sessions", "--help"]
+RUN python -m pip install --upgrade pip setuptools wheel \
+ && python -m pip install .
+
+CMD ["python", "-m", "forecast_vol.demo"]

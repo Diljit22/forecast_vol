@@ -1,0 +1,65 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+pip-wheel-metadata/
+
+# Virtualenvs
+.venv/
+venv/
+env/
+ENV/
+
+# Test / type / lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+.tox/
+.nox/
+
+# Notebooks / IDE
+.ipynb_checkpoints/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+
+# Generated data (keep the committed sample)
+data/raw/
+data/interim/
+data/processed/
+data/external/*
+!data/external/market_hours/
+!data/external/market_hours/exceptions.yaml
+data/*.parquet
+data/*.csv
+!data/sample/
+!data/sample/**
+
+# Model artifacts and local outputs
+artifacts/
+models/
+*.pt
+*.pkl
+*.joblib
+
+# Generated reports
+reports/
+
+# Logs
+*.log
