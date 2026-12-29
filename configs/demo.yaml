@@ -1,0 +1,16 @@
+split:
+  val_frac  : 0.15
+  test_frac : 0.20
+
+attention:
+  hidden_dim              : 32
+  n_layers                : 2
+  dropout                 : 0.05
+  lr                      : 0.003
+  early_stopping_patience : 8
+  device                  : cpu
+
+final_train:
+  epochs : 40
+  batch  : 128
+  device : cpu

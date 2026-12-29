@@ -1,34 +1,8 @@
-"""
-Dataset builder for the attention forecaster.
+"""Dataset assembly for the realized-variance forecaster.
 
-Details
---------
-Merges minute-bars, stochastic features, and pre-computed GNN embeddings,
-derives the forward-realised variance target (`rv_fwd`), drops constant
-columns, median-imputes / standard-scales numeric fields, and adds
-the fitted `StandardScaler`. Returns an in memory df, writes
-a list of features and a compressed joblib.
-
-Configuration (configs/attention.yaml)
---------------------------------------
-paths.basic_parquet    : data/interim/minute.parquet
-paths.stoch_parquet    : data/intermediate/stochastic.parquet
-paths.gnn_parquet      : data/intermediate/gnn.parquet
-paths.scaler_pkl       : models/attention/std_scaler.pkl
-paths.reports_dir      : reports/attention
-data.lookahead         : 60          
-split.val_frac         : 0.15
-split.test_frac        : 0.10
-
-Outputs
--------
-- numpy-ready `(df, feature_cols, target)` returned in memory
-- `paths.scaler_pkl`  (std_scaler.pkl)
-- `paths.reports_dir`/feature_list.csv
-
-Public API
-----------
-- main : command-line entry-point used by `make final-dataset [--debug]`
+Builds the forward target, selects leakage-safe features, splits
+chronologically, then fits the median imputer and StandardScaler on the
+training rows only.
 """
 
 from __future__ import annotations
@@ -43,34 +17,13 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import yaml
+from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import Dataset
 
-# --------------------------------------------------------------------------- #
-# Configuration & global constants
-# --------------------------------------------------------------------------- #
+from forecast_vol.paths import repo_path
+from forecast_vol.targets import add_forward_rv, add_label_end, add_past_rv
 
-_CFG_PATH = Path("configs/attention.yaml")
-_CFG = yaml.safe_load(_CFG_PATH.read_text())
-_PATHS = _CFG["paths"]
-LOOKAHEAD = int(_CFG["data"]["lookahead"])
-F_VAL  = float(_CFG["split"]["val_frac"])
-F_TEST = float(_CFG["split"]["test_frac"])
-
-
-BSC_PARQ = Path(_PATHS["basic_parquet"])
-STC_PARQ = Path(_PATHS["stoch_parquet"])
-DST_PKL = Path(_PATHS["scaler_pkl"])
-DST_PKL.parent.mkdir(parents=True, exist_ok=True)
-
-REPORT_DIR = Path(_PATHS["reports_dir"])
-REPORT_DIR.mkdir(parents=True, exist_ok=True)
-
-SNAP_DIR = Path("data/interim/synergy_daily")
-snap_files = {p.stem: p for p in SNAP_DIR.glob("*.parquet")}
-
-
-# Logging 
 log = logging.getLogger(__name__.split(".")[-1])
 if not log.handlers:
     _handler = logging.StreamHandler()
@@ -78,114 +31,198 @@ if not log.handlers:
     log.addHandler(_handler)
 log.setLevel(logging.INFO)
 
-# --------------------------------------------------------------------------- #
-# Core Logic
-# --------------------------------------------------------------------------- #
+# Columns that must never enter the neural feature matrix.
+DROP_FEATURES = {
+    "t",
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "rv_fwd",
+    "label_end_t",
+    "datetime",
+    "dt",
+    "day",
+    "ticker",
+    "date",
+}
 
-def build_dataset() -> tuple[pd.DataFrame, list[str], str]:
-    """Return minute, stochastic, and GNN tables -> pandas DataFrame."""
-    basic = (
-        pl.read_parquet(BSC_PARQ)
-        .with_columns(pl.col("dt").dt.strftime("%Y-%m-%d").alias("day"))
-    )
-    stoch = pl.read_parquet(STC_PARQ)
-    gnn = pl.concat(
-        [pl.read_parquet(fp) for fp in SNAP_DIR.glob("*.parquet")],
-        how="vertical",
-    )
-
-    def n_numeric(tbl: pl.DataFrame) -> int:
-        return sum(dtype.is_numeric() for dtype in tbl.dtypes)
-
-    for tag, tbl in [("basic", basic), ("stoch", stoch), ("gnn", gnn)]:
-        log.debug(f"{tag:6s} numeric cols: {n_numeric(tbl)}")
-
-    df = (
-        basic.join(gnn, on=["ticker","day"], how="inner")
-            .join(stoch,   on="ticker", how="inner")
-            .sort(["t"])
-    )
-
-    num_cols = [c for c in df.columns if df[c].dtype.is_numeric()]
-    log.debug(f"JOIN   numeric cols: {len(num_cols)}")
-    
-    # Build forward-realised variance if req.
-    if "rv_fwd" not in basic.columns:
-        if "rv" in basic.columns:
-            base = pl.col("rv")
-        elif "log_ret" in basic.columns:
-            base = pl.col("log_ret") ** 2
-        else:
-            log.error("Minute parquet must contain 'rv' or 'log_ret'.")
-            return
-        
-        basic = basic.with_columns(
-            (base.shift(-LOOKAHEAD).rolling_sum(LOOKAHEAD)).alias("rv_fwd")
-        )
-    basic = basic.drop_nulls(["rv_fwd"])
-
-    df = (
-        basic.join(gnn, on=["ticker","day"], how="inner")
-            .join(stoch,   on="ticker", how="inner")
-            .sort(["t"])
-    )
+# Contemporaneous rolling RV is retained as a persistence feature.
+PERSISTENCE_FEATURES = {"rv"}
 
 
-    pdf: pd.DataFrame = df.to_pandas(use_pyarrow_extension_array=False)
-    target = "rv_fwd"
-    features = [c for c in pdf.select_dtypes("number").columns if c != target]
+def load_attention_config() -> dict:
+    """Load configs/attention.yaml from the repository root."""
+    path = repo_path("configs", "attention.yaml")
+    return yaml.safe_load(path.read_text())
 
-    log.debug(f"AFTER  numeric cols: {len(features)}")
 
-    zero_std = pdf[features].std(axis=0, skipna=True) == 0.0
-    drop_cols = zero_std[zero_std].index.tolist()
-    if drop_cols:
-        pdf.drop(columns=drop_cols, inplace=True)
-        features = [c for c in features if c not in drop_cols]
-        log.debug("Dropped constant columns: %s", drop_cols)
+def select_feature_columns(pdf: pd.DataFrame, target: str = "rv_fwd") -> list[str]:
+    """Numeric model features, excluding timestamps, raw prices, and GNN columns."""
+    features: list[str] = []
+    for col in pdf.columns:
+        if col == target or col in DROP_FEATURES:
+            continue
+        if str(col).startswith("gnn_emb_"):
+            continue
+        if pd.api.types.is_numeric_dtype(pdf[col]):
+            features.append(col)
+    return features
 
-    pdf[features] = pdf[features].fillna(
-        pdf[features]
-        .median(axis=0, skipna=True)
-        )
-    scaler = StandardScaler()
-    pdf[features] = scaler.fit_transform(pdf[features].values)
-    joblib.dump(scaler, DST_PKL, compress=3)
-
-    pd.Series(
-        features, name="features"
-        ).to_csv(
-            REPORT_DIR / "feature_list.csv", index=False
-            )
-
-    return pdf, features, target
 
 def chrono_split(
     pdf: pd.DataFrame,
-    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Chronological (train, val, test) split."""
-    n = len(pdf)
-    n_train = int(n * (1 - F_VAL - F_TEST))
-    n_val   = int(n * F_VAL)
+    val_frac: float | None = None,
+    test_frac: float | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Chronological (train, val, test) split on unique timestamps."""
+    cfg = None
+    if val_frac is None or test_frac is None:
+        cfg = load_attention_config()
+        val_frac = float(cfg["split"]["val_frac"] if val_frac is None else val_frac)
+        test_frac = float(cfg["split"]["test_frac"] if test_frac is None else test_frac)
 
-    pdf_sorted = pdf.sort_values("t", kind="mergesort")
-    return (
-        pdf_sorted.iloc[:n_train],
-        pdf_sorted.iloc[n_train : n_train + n_val],
-        pdf_sorted.iloc[n_train + n_val :],
+    sort_cols = ["t", "ticker"] if "ticker" in pdf.columns else ["t"]
+    pdf_sorted = pdf.sort_values(sort_cols, kind="mergesort")
+    times = np.sort(pdf_sorted["t"].unique())
+    n = len(times)
+    n_train = int(n * (1 - val_frac - test_frac))
+    n_val = int(n * val_frac)
+    train_times = set(times[:n_train])
+    val_times = set(times[n_train : n_train + n_val])
+    test_times = set(times[n_train + n_val :])
+
+    train = pdf_sorted[pdf_sorted["t"].isin(train_times)].reset_index(drop=True)
+    val = pdf_sorted[pdf_sorted["t"].isin(val_times)].reset_index(drop=True)
+    test = pdf_sorted[pdf_sorted["t"].isin(test_times)].reset_index(drop=True)
+    return train, val, test
+
+
+def drop_constant_features(train: pd.DataFrame, features: list[str]) -> list[str]:
+    """Drop columns that are constant on the training split only."""
+    keep: list[str] = []
+    for col in features:
+        series = train[col]
+        if series.nunique(dropna=True) > 1:
+            keep.append(col)
+    return keep
+
+
+def purge_crossing_labels(
+    frame: pd.DataFrame,
+    cutoff_t: float | int,
+    label_end_col: str = "label_end_t",
+) -> pd.DataFrame:
+    """Drop rows whose forward label uses a timestamp after `cutoff_t`."""
+    if label_end_col not in frame.columns:
+        raise KeyError(f"missing {label_end_col}; attach label end times first")
+    kept = frame[frame[label_end_col].notna() & (frame[label_end_col] <= cutoff_t)]
+    return kept.reset_index(drop=True)
+
+
+def purged_chrono_split(
+    pdf: pd.DataFrame,
+    val_frac: float | None = None,
+    test_frac: float | None = None,
+    lookahead: int | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Chronological split that purges labels crossing the next split.
+
+    A training label may use returns only through the last training timestamp.
+    A validation label may use returns only through the last validation
+    timestamp. This is the embargo for an overlapping forward window.
+    """
+    if "label_end_t" not in pdf.columns:
+        horizon = lookahead
+        if horizon is None:
+            horizon = int(load_attention_config()["data"]["lookahead"])
+        pdf = add_label_end(
+            pl.from_pandas(pdf),
+            horizon,
+        ).to_pandas()
+
+    train, val, test = chrono_split(pdf, val_frac=val_frac, test_frac=test_frac)
+    train_cut = train["t"].max()
+    val_cut = val["t"].max()
+    train = purge_crossing_labels(train, train_cut)
+    val = purge_crossing_labels(val, val_cut)
+    return train, val, test
+
+
+def fit_preprocessors(
+    train: pd.DataFrame,
+    frames: Sequence[pd.DataFrame],
+    features: list[str],
+) -> tuple[list[pd.DataFrame], SimpleImputer, StandardScaler]:
+    """Fit imputer and scaler on train; transform every frame with those objects."""
+    imputer = SimpleImputer(strategy="median")
+    scaler = StandardScaler()
+    train_imp = imputer.fit_transform(train[features])
+    scaler.fit(train_imp)
+
+    transformed: list[pd.DataFrame] = []
+    for frame in frames:
+        out = frame.copy()
+        out[features] = out[features].astype(np.float64)
+        values = scaler.transform(imputer.transform(out[features]))
+        out.loc[:, features] = values
+        transformed.append(out)
+    return transformed, imputer, scaler
+
+
+def load_history(parquet_path: Path | None = None) -> pd.DataFrame:
+    """Load the feature parquet, including rows later dropped from the target."""
+    cfg = load_attention_config()
+    history_src = repo_path("data", "interim", "history.parquet")
+    src = parquet_path or (
+        history_src if history_src.exists() else repo_path(cfg["paths"]["basic_parquet"])
     )
+    if not src.exists():
+        raise FileNotFoundError(
+            f"missing feature parquet {src}. For real bars run "
+            "`make build-sessions preprocess` first."
+        )
+    basic = pl.read_parquet(src)
+    if "day" not in basic.columns and "dt" in basic.columns:
+        basic = basic.with_columns(pl.col("dt").dt.strftime("%Y-%m-%d").alias("day"))
+    return basic.to_pandas(use_pyarrow_extension_array=False)
+
+
+def build_dataset(
+    parquet_path: Path | None = None,
+    lookahead: int | None = None,
+) -> tuple[pd.DataFrame, list[str], str]:
+    """Load minute features, attach the forward RV target, return raw frame."""
+    cfg = load_attention_config()
+    src = parquet_path or repo_path(cfg["paths"]["basic_parquet"])
+    horizon = int(cfg["data"]["lookahead"] if lookahead is None else lookahead)
+
+    if not src.exists():
+        raise FileNotFoundError(
+            f"missing feature parquet {src}. For real bars run "
+            "`make build-sessions preprocess` first."
+        )
+    basic = pl.read_parquet(src)
+    if "day" not in basic.columns and "dt" in basic.columns:
+        basic = basic.with_columns(pl.col("dt").dt.strftime("%Y-%m-%d").alias("day"))
+    basic = add_label_end(basic, horizon)
+    if "rv_fwd" not in basic.columns:
+        basic = add_forward_rv(basic, horizon)
+    basic = add_past_rv(basic, horizon, out_col="rv_persist")
+
+    pdf = basic.to_pandas(use_pyarrow_extension_array=False)
+    target = "rv_fwd"
+    features = select_feature_columns(pdf, target=target)
+    return pdf, features, target
+
 
 class MinuteDataset(Dataset):
     """Torch dataset: returns `(x, y)` float32 arrays."""
 
-    def __init__(
-        self,
-        df: pd.DataFrame,
-        feats: list[str],
-        tgt: str
-        ) -> None:
-        self.x = df[feats].to_numpy(np.float32, copy=False)
-        self.y = df[[tgt]].to_numpy(np.float32, copy=False)
+    def __init__(self, df: pd.DataFrame, feats: list[str], tgt: str) -> None:
+        self.x = df[feats].to_numpy(np.float32, copy=True)
+        self.y = df[[tgt]].to_numpy(np.float32, copy=True)
 
     def __len__(self) -> int:
         return self.x.shape[0]
@@ -193,25 +230,19 @@ class MinuteDataset(Dataset):
     def __getitem__(self, idx: int):
         return self.x[idx], self.y[idx]
 
-# --------------------------------------------------------------------------- #
-# CLI entrypoint
-# --------------------------------------------------------------------------- #
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Run end-to-end dataset assembly and print split sizes."""
-    parser = argparse.ArgumentParser("Build attention dataset")
-    parser.add_argument(
-        "--debug",
-        action="store_true",
-        help="verbose logs"
-        )
+    """Build the modelling frame and print split sizes."""
+    parser = argparse.ArgumentParser("Build forecast dataset")
+    parser.add_argument("--debug", action="store_true", help="verbose logs")
     args = parser.parse_args(argv)
-    
     if args.debug:
         log.setLevel(logging.DEBUG)
 
+    cfg = load_attention_config()
     df, feats, _ = build_dataset()
-    tr, va, te = chrono_split(df)
+    tr, va, te = purged_chrono_split(df)
+    feats = drop_constant_features(tr, feats)
     log.info(
         "Dataset ready -> train:%d  val:%d  test:%d  (features:%d)",
         len(tr),
@@ -219,7 +250,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         len(te),
         len(feats),
     )
-    log.info("Feature list saved -> %s/feature_list.csv", REPORT_DIR)
+
+    report_dir = repo_path(cfg["paths"]["reports_dir"])
+    report_dir.mkdir(parents=True, exist_ok=True)
+    pd.Series(feats, name="features").to_csv(
+        report_dir / "feature_list.csv", index=False
+    )
+
+    scaler_path = repo_path(cfg["paths"]["scaler_pkl"])
+    scaler_path.parent.mkdir(parents=True, exist_ok=True)
+    transformed, imputer, scaler = fit_preprocessors(tr, [tr, va, te], feats)
+    joblib.dump({"imputer": imputer, "scaler": scaler}, scaler_path, compress=3)
+    log.info("Wrote train-fitted preprocessors -> %s", scaler_path)
+    _ = transformed
 
 
 if __name__ == "__main__":

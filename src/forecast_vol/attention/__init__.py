@@ -1,22 +1,20 @@
-"""
-Attention model pipeline.
-
-Orchestrate the attention model pipeline by building the fully enriched
-dataset, splitting into training/val/test sets running a transformer model,
-perform a optuna hyperparam search and saving the model.
-
-Public API
-----------
-run_merge   : Dataset builder for the attention forecaster.
-run_train   : Train the transformer forecaster (HPO + final fit).
-"""
+"""Feature-MLP realized-variance forecasting."""
 
 from __future__ import annotations
-
-from .data import main as run_merge
-from .train import main as run_train
 
 __all__: list[str] = [
     "run_merge",
     "run_train",
 ]
+
+
+def __getattr__(name: str):
+    if name == "run_merge":
+        from .data import main as run_merge
+
+        return run_merge
+    if name == "run_train":
+        from .train import main as run_train
+
+        return run_train
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

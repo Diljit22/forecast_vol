@@ -1,15 +1,8 @@
-"""Transformer style regression head used by the attention forecaster.
+"""Row-wise feature MLP for realized-variance forecasting.
 
-Details
---------
-Implements a row-wise Transformer (no positional encoding)
-with N repeated `AttentionBlock`s followed by a single linear head.
-The network consumes a 2D feature vector or a [B, 1, F] tensor; in the
-former case a singleton sequence dimension is added automatically.
-
-Public API
-----------
-Predictor : `nn.Module` ready for training or inference.
+The network maps a feature vector `[B, F]` to a log-variance prediction.
+`forward` returns `exp(log variance)`, which is finite and non-negative.
+The model is row-wise: it does not consume a time window.
 """
 
 from __future__ import annotations
@@ -17,79 +10,42 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-# --------------------------------------------------------------------------- #
-# Core functions
-# --------------------------------------------------------------------------- #
 
-class _FeedForward(nn.Module):
-    """Position-wise feed-forward with residual + LayerNorm."""
-
-    def __init__(self, d_model: int, ff_dim: int, dropout: float) -> None:  # noqa: D401
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(d_model, ff_dim),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(ff_dim, d_model),
-            nn.Dropout(dropout),
-        )
-        self.norm = nn.LayerNorm(d_model)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # noqa: D401
-        return self.norm(x + self.net(x))
-
-
-class _AttentionBlock(nn.Module):
-    """Single Transformer encoder block (no positional encoding)."""
-
-    def __init__(
-        self,
-        d_model: int,
-        n_heads: int,
-        ff_dim: int,
-        dropout: float
-        ) -> None:  # noqa: D401
-        super().__init__()
-        self.attn = nn.MultiheadAttention(
-            d_model, n_heads, dropout=dropout, batch_first=True
-        )
-        self.norm = nn.LayerNorm(d_model)
-        self.ff = _FeedForward(d_model, ff_dim, dropout)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        attn_out, _ = self.attn(x, x, x, need_weights=False)
-        x = self.norm(x + attn_out)
-        return self.ff(x)
-
-
-class Predictor(nn.Module):
-    """Row-wise Transformer regressor."""
+class ForecastMLP(nn.Module):
+    """Feed-forward regressor that predicts log realized variance."""
 
     def __init__(
         self,
         inp_dim: int,
-        d_model: int,
-        n_heads: int,
-        n_layers: int,
-        ff_dim: int,
-        dropout: float,
+        hidden_dim: int = 64,
+        n_layers: int = 2,
+        dropout: float = 0.1,
     ) -> None:
         super().__init__()
-        self.input_proj = nn.Linear(inp_dim, d_model)
-        self.blocks = nn.Sequential(
-            *[_AttentionBlock(
-                d_model,
-                n_heads,
-                ff_dim,
-                dropout
-                ) for _ in range(n_layers)
-              ]
-        )
-        self.head = nn.Linear(d_model, 1)
+        layers: list[nn.Module] = []
+        dim = inp_dim
+        for _ in range(n_layers):
+            layers.extend(
+                [
+                    nn.Linear(dim, hidden_dim),
+                    nn.ReLU(),
+                    nn.Dropout(dropout),
+                ]
+            )
+            dim = hidden_dim
+        self.backbone = nn.Sequential(*layers)
+        self.head = nn.Linear(dim, 1)
+
+    def forward_log(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() == 3:
+            x = x[:, -1, :]
+        hidden = self.backbone(x)
+        return self.head(hidden)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.dim() == 2:  # [B, F] -> [B, 1, F]
-            x = x.unsqueeze(1)
-        x = self.input_proj(x)
-        x = self.blocks(x)
-        return self.head(x[:, -1])
+        # Clamp keeps exp finite if a random init produces extreme logits.
+        return torch.exp(self.forward_log(x).clamp(-40.0, 5.0))
+
+
+# Backwards-compatible name used by older tests and scripts.
+Predictor = ForecastMLP
