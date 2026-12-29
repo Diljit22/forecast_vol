@@ -1,263 +1,138 @@
 # forecast_vol
 
-Intraday realized-volatility forecasting at the one-minute grid.  
-The stack stitches together
+Minute-level realized-volatility forecasting in Python.
 
-* classic econometrics (Student-t EGARCH, RFSV, wavelet fractals)
-* cross-asset graph neural nets (rolling correlation GCN)
-* a lightweight Transformer forecaster
+The pipeline builds NYSE-session minute features, defines a forward
+realized-variance target, and evaluates persistence, a HAR-style baseline,
+and a row-wise feature MLP on a purged chronological split.
 
-Everything is YAML-driven and packaged with strict typing, PyPI pinning and a
-Makefile for easy incremental runs.
+A small committed sample is included so the demo can be run without
+downloading market data. A real-bar study uses the same protocol through
+`make pipeline`.
 
-## Introduction
+## Install
 
-* **Date range** : 2023-01-04  ->  2024-12-31  
-* **Universe**   : 11 tickers  
-  AAPL, AMZN, GOOGL, META, MSFT, NFLX, NVDA, TSLA, SPY, QQQ, VXX  
-* **Benchmarks** : SPY, QQQ, VXX (used for the GNN residual design matrix)  
-* **Rows**       : 2 137 111 minute bars  
-* **Source**     : Polygon.io free API
-
-### Overview of layers
-
-| layer       | Make target       | key script / entry point             |
-| ----------- | ----------------- | ------------------------------------ |
-| market      | build-sessions    | market/build_sessions.py             |
-| preprocess  | preprocess        | preprocess/\*                        |
-| synergy     | synergy           | synergy/\*   (HMM + rolling GCN)     |
-| stochastic  | stochastic        | stochastic/\*                        |
-| attention   | attention         | attention/\*  (Transformer + HPO)    |
-
-### Repo Layout
+Use Python 3.12. The package requires `>=3.12,<3.14`.
 
 ```bash
-    src/forecast_vol/          importable package
-      ├─ market/               NYSE calendar
-      ├─ preprocess/           gap-fill, minute features
-      ├─ synergy/              HMM regimes + rolling GCN
-      ├─ stochastic/           EGARCH, fractal, RFSV
-      └─ attention/            Transformer predictor
-    configs/                   YAML configs
-    tests/                     pytests
-    Makefile                   dev shortcuts
-    Dockerfile                 slim Python 3.13 base
-    data/                      raw, interim, processed, external
-    reports/                   all plots and summaries
+git clone https://github.com/Diljit22/forecast_vol.git
+cd forecast_vol
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
 ```
 
-### Quick Start
+`make dev-install` runs the same editable install, including pytest and Ruff.
+
+## Demo
 
 ```bash
-    git clone https://github.com/diljit22/forecast_vol.git
-    cd forecast_vol
-
-    # editable install + dev tooling
-    make dev-install
-
-    # build NYSE calendar once
-    make build-sessions
-
-    # full end-to-end pipeline (CPU)
-    make pipeline
-
-    # run tests
-    make test
+python -m forecast_vol.demo
 ```
 
-The default configuration is CPU-only. GPU users can point configs/*.yaml
-to a cuda device and install the matching wheels.
+The demo reads `data/sample/`, builds minute features, trains the MLP, and
+prints RMSE and QLIKE for persistence, the HAR-style baseline, and the MLP.
+It also writes `reports/demo/time_series.png` for one ticker.
 
-### Dockerimage
+The included sample is a small runnable dataset. It is not a substitute for
+a market-data evaluation. Real bars go through `make pipeline`.
+
+## Real bars
 
 ```bash
-    docker build -t forecast_vol .
-    docker run --rm -v "$PWD/data:/app/data" forecast_vol make pipeline
+# data/raw/<year>/{stock,etf}/<TICKER>_1m.csv
+make pipeline
 ```
 
-Note: for Cuda the appropriate wheels should be added.
+`make pipeline` builds the NYSE calendar, restricts and resamples the raw
+bars, writes minute features, then trains and evaluates the same three
+models with the purged split. HMM, GCN, EGARCH, and roughness fits are
+optional extras. They are not required for the forecast.
 
-## Data
+Place Polygon-style files as `data/raw/<year>/{stock,etf}/<TICKER>_1m.csv`.
+See `data/README`.
 
-### Retrieval, Naming, Raw Schema
+## Target, features, and split
 
-CSV bars were downloaded from the Polygon.io minute endpoint (free tier).
+At minute `t`, features may use information through the close of bar `t`.
 
-Minute files **must** be named `<TICKER>_1m.csv`.  
-If your feed differs, tweak the loader in `preprocess/restrict.py`. As it crawls
-for files of named in this format:
+The target is defined per ticker and session:
+
+```
+rv_fwd[t] = sum_{k=1}^{30} log_ret[t+k]^2
+```
+
+The last 30 minutes of each session are dropped because the future window is
+incomplete. The feature window and the target window do not overlap.
+
+Contemporaneous `rv` is the trailing 5-minute realized variance and is kept
+as a persistence feature. Raw timestamp `t` and raw OHLC prices are excluded
+from the neural feature matrix. GNN embedding columns are not used.
+
+The split is chronological on unique timestamps: train, then validation, then
+test. After that split, training rows whose label uses a validation timestamp
+are dropped, and validation rows whose label uses a test timestamp are
+dropped. That 30-minute purge is the embargo for the overlapping forward
+window.
+
+The median imputer and `StandardScaler` are fit on training rows only.
+Persistence and HAR features for a later row may use earlier bars from the
+same session, because those returns are known at the forecast time.
+
+RMSE is computed on the variance scale. QLIKE is
+
+```
+mean(rv_fwd / forecast - log(rv_fwd / forecast) - 1)
+```
+
+with a small positive floor on both series. The demo also reports a
+non-overlapping test subset, because adjacent minute rows share most of the
+same 30-minute target window.
+
+## Models
+
+* **Persistence**: trailing 30-minute realized variance.
+* **HAR-style**: OLS of `rv_fwd` on trailing 5-, 30-, and 120-minute realized
+  variance.
+* **Feature MLP**: a row-wise network that predicts log realized variance and
+  returns `exp(log variance)`. Forecasts are finite and non-negative. The
+  model does not consume a time window. Training batches stay in
+  chronological order.
+
+## Optional research layers
+
+These modules remain in the package. They are not part of the forecast path.
+
+* Wavelet fractal dimension summarizes roughness of the realized-variance
+  path.
+* Log-RV roughness `H` is estimated from moment scaling of log-RV increments.
+* EGARCH fits that land on a boundary are flagged with `garch_boundary` and
+  are not treated as clean features.
+* The 3-state HMM and rolling GCN are experimental. Their outputs are not
+  used by the forecast model.
+
+## Tests
 
 ```bash
-    data/raw/
-    └── 2023/
-        ├── stock/   AAPL_1m.csv  MSFT_1m.csv  ... 8 total
-        └── etf/     SPY_1m.csv   QQQ_1m.csv   VXX_1m.csv
-    └── 2024/
-        ├── stock/   AAPL_1m.csv  MSFT_1m.csv  ... 8 total
-        └── etf/     SPY_1m.csv   QQQ_1m.csv   VXX_1m.csv
+pytest
 ```
 
-Raw Schema for the ticker data follows this format (for each minute)
+The suite checks the forward target, train-only scaling, non-negative
+forecasts, persistence timing, calendar-free imports, chronological splits,
+and the label embargo.
 
-| column         | dtype   | comment                  |
-| -------------- | ------- | ------------------------ |
-| t              | int64   | Unix epoch (ms, UTC)     |
-| datetime       | str     | UTC                      |
-| open           | float32 |                          |
-| high           | float32 |                          |
-| low            | float32 |                          |
-| close          | float32 |                          |
-| volume         | float32 | raw shares               |
-| vwap           | float32 |                          |
-| trades_count   | int32   |                          |
+GitHub Actions installs the package on Python 3.12 and runs `pytest`.
 
-Market calander data was collected from the NYSE calendar and compiled in a JSON.
-This is later parsed into Unix epoch ms.
+## Layout
 
-### Active Sessions and Preprocessing
-
-`market/build_sessions.py` builds an NYSE calendar JSON with epoch-ms open/close
-pairs (09:30 to 16:00 or 09:30 to 13:00 on half-days). It is called by `make build-sessions`
-Run once:
-
-Data is cleaned via `make restrict` and `make resample`. The former trims raw
-CSV to the trading grid and audits gaps while the latter fills missing minutes, synthesizes High/Low with a small epsilon wiggle and recomputes VWAP.
-
-For each row ticker and each row the following basic features are added via the
-`make build-dataset` pipeline:
-
-```bash
-- add_active_neighbourhood : prev/next trading-day flags
-- add_distance_open_close  : millis since open / until close
-- add_simple_returns       : close-to-close percent return
-- add_log_return           : log return of close price
-- add_parkinson            : Parkinson high-low volatility
-- add_realised_var         : rolling realised variance
-- add_bipower              : bipower variation estimator
-- add_garman               : Garman-Klass volatility
-- add_iqv                  : integrated quartic variation
-- add_trade_intensity      : first-difference volume proxy
-- add_vov                  : volatility-of-volatility
-- one hot encoding for ticker symbols
 ```
-
-All tickers are also merged into one parquet in this step.
-
-## Cross-asset synergy and Stochastic Layers
-
-### Gaussian HMM `make hmm`
-
-Labels each ticker into three volatility regimes:
-
-| ticker | low-vol (0) | medium (1) | high (2) |
-|:------:|-----------:|-----------:|---------:|
-| AAPL   |  97 216 |  97 219 | **20** |
-| AMZN   |  97 195 |  97 205 | **55** |
-| GOOGL  |  97 183 |  97 197 | **75** |
-| META   |  97 204 |  97 211 | **40** |
-| MSFT   |  97 213 |  97 217 | **25** |
-| NFLX   |  96 829 |  96 835 | **55** |
-| NVDA   |  97 166 |  97 184 | **105** |
-| QQQ    |  97 225 | **97 225** |  5 |
-| SPY    | **97 223** | **97 223** |  5 |
-| TSLA   |  97 099 |  97 141 | **215** |
-| VXX    |  228    |  162    | **192 911** |
-
-* Numbers are minute bars inside each regime
-
-### GNN correlation model `make gnn` + `make gnn-snapshots`
-
-* design matrix = minute returns minus benchmark residuals
-* Optuna tunes (edges >= |thr|, hidden_dim, layers, lr)  
-* best model: `thr=0.493`,  hidden=128,  layers=3,  lr=5.7e-4  
-* rolling daily embeddings written to *data/interim/synergy_daily/*
-
-GNN correlation model Optuna sweep (top 5)
-
-| rank | thr  | hidden | layers  | lr      | loss |
-|:---:|:------:|:-----:|:------:|:--------:|------:|
-| 1   | 0.493  | 128   | 3      | 5.7 e-4  | 0.0869 |
-| 2   | 0.470  | 128   | 2      | 7.23 e-4 | 0.1514 |
-| 3   | 0.478  | 128   | 2      | 5.99 e-4 | 0.1543 |
-| 4   | 0.405  | 128   | 3      | 7.49 e-4 | 0.2373 |
-| 5   | 0.384  | 64    | 4      | 1.64 e-3 | 0.1962 |
-
-The best trial (**row 1**) is automatically written to
-`data/interim/synergy_daily/` and its hyper-parameters are written to
-`reports/synergy/best_params.yaml`.
-
-*(Full 20-trial CSV lives in `reports/synergy/optuna.csv`.
-
-### Stochastic layer   `make stochastic`
-
-This stage adds three per-ticker volatility features to complement minute-level data:
-
-| method                     | intuition / what it measures | code (entry-point)       |
-| -------------------------- | ---------------------------- | ------------------------ |
-| Wavelet fractal dimension  | roughness of the log-RV path | `stochastic/fractal.py`  |
-| Student-t EGARCH(1,1)      | volatility persistence       | `stochastic/egarch.py`   |
-| RFSV MLE                   | Hurst-like roughness + scale | `stochastic/rfsv.py`     |
-
-|                 | fract dim  | RFSV: H    | EGARCH      |
-| --------------- | ----------:| ----------:| -----------:|
-| mean            | 1.36       | 0.67       | 0.965       |
-| std             | 0.31       | 0.15       | 0.033       |
-| min, max        | 1.05, 1.98 | 0.53, 0.95 | 0.90, 0.98  |
-
-![Fractal dimension](reports/stochastic/params_hist_fract_dim.png)
-![RFSV H](reports/stochastic/params_hist_rfsf_H.png)
-![EGARCH β](reports/stochastic/params_hist_garch_beta.png)
-
-Artifacts live in `data/interim/stochastic.parquet`  
-and a full CSV report is written to `reports/stochastic/fit_report.csv`.
-
-## Transformer layer: minute-ahead RV forecast  `make attention`
-
-Optuna-selected hyper-parameters
-
-| hyper-parameter | best value |
-| --------------- | ---------- |
-| `d_model`       | 32 |
-| `ff_dim`        | 128 |
-| `num_layers`    | 2 |
-| `num_heads`     | 2 |
-| `dropout`       | 0.20 |
-| `lr`            | 2.34 * 10**(-4) |
-| `epochs`        | 4 |
-
-Chronological CV, 2023-01-04 -> 2024-12-31 (11 tickers)
-
-| split | MSE        | RMSE |
-| ----- | ---------- | ---- |
-| train | 1.03 * 10**(-4) | 0.010 |
-| val   | 1.02 * 10**(-4) | 0.010 |
-| test  | 8.69 * 10**(-5) | 0.009 |
-
-95% of absolute errors fall inside +- 0.002 realized-variance units. However this is probably due to the scale of data (minute var is inherently low and despite normalization techniques I could not discern it fully)
-
-## Unit tests
-
-```bash
-    make test
+src/forecast_vol/     importable package
+configs/              YAML configs
+data/sample/          committed minute sample for the demo
+tests/                pytest suite
 ```
-
-Coverage:
-
-* calendar logic
-* feature-engineering pipe
-* correlation matrix + GNN forward
-* EGARCH / RFSV return finite values
-* Transformer Predictor shape check
 
 ## License
 
-MIT license - see `LICENSE`.
-
-```bash
-    @software{singh2025_forecastvol,
-      author = {Diljit Singh},
-      title  = {forecast_vol: Minute-level volatility forecasting},
-      year   = 2025,
-      url    = {https://github.com/diljit22/forecast_vol}
-    }
-```
+MIT. See `LICENSE`.
