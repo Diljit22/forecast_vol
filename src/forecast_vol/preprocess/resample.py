@@ -13,7 +13,7 @@ Configuration (configs/preprocess.yaml)
 ---------------------------------------
 paths.restricted_out  : data/interim/restricted
 paths.resampled_out   : data/interim/resampled
-paths.calendar_json   : data/processed/nyse_2023-2024.json
+paths.calendar_json   : data/processed/nyse_2026.json
 params.epsilon_percent: 0.002
 paths.reports_dir     : reports/preprocess
 

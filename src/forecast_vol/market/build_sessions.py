@@ -12,10 +12,10 @@ YAML. Results are written to `paths.active_sessions_json`.
 Configuration (configs/market_sessions.yaml)
 --------------------------------------------
 paths.exceptions_yaml       : data/external/market_hours/exceptions.yaml
-paths.active_sessions_json  : data/processed/nyse_2023-2024.json
+paths.active_sessions_json  : data/processed/nyse_2026.json
 paths.reports_dir           : reports/market_sessions
-params.start_date           : "2023-01-04"
-params.end_date             : "2024-12-31"
+params.start_date           : "2026-01-02"
+params.end_date             : "2026-12-28"
 
 Outputs
 -------
