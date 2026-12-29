@@ -8,11 +8,11 @@ import warnings
 import numpy as np
 import pytest
 
-from forecast_vol.stochastic.egarch import fit_student_t_egarch
+from forecast_vol.stochastic.egarch import fit_student_t_egarch, is_boundary_fit
 
 # Targets
 from forecast_vol.stochastic.fractal import fractal_dim_wavelet
-from forecast_vol.stochastic.rfsv import fit_rfsf
+from forecast_vol.stochastic.rfsv import estimate_hurst, fit_rfsf
 
 # Silence convergence chatter from the arch package
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -48,14 +48,16 @@ def test_fractal_dimension_range(_rv: np.ndarray) -> None:
 # --------------------------------------------------------------------------- #
 # fit_rfsf
 # --------------------------------------------------------------------------- #
-def test_rfsv_basic(_rv: np.ndarray) -> None:
-    """Returns finite H in (0,1) and sigma > 0."""
-    fract_dim = 1.5  # dummy driver
-    out = fit_rfsf(_rv, sub=4, fract_dim=fract_dim)
+def test_hurst_depends_on_series_not_fractal_dim(_rv: np.ndarray) -> None:
+    """Moment-scaling H is finite and does not copy fractal_dim / 2."""
+    out_a = fit_rfsf(_rv, sub=4, fract_dim=1.1)
+    out_b = fit_rfsf(_rv, sub=4, fract_dim=1.9)
+    hurst = estimate_hurst(_rv, sub=4)
 
-    assert 0.0 < out["rfsf_H"] < 1.0
-    assert out["rfsf_sigma"] > 0.0
-    assert isinstance(out["rfsf_ok"], bool)
+    assert 0.0 < out_a["hurst_H"] < 1.0
+    assert out_a["hurst_H"] == out_b["hurst_H"]
+    assert hurst["hurst_ok"] is True
+    assert out_a["rfsf_H"] != 1.1 / 2
 
 
 # --------------------------------------------------------------------------- #
@@ -77,6 +79,17 @@ def test_egarch_fit(_returns: np.ndarray) -> None:
         "garch_df",
         "garch_llf",
         "garch_ok",
+        "garch_boundary",
     }
     assert expected_keys <= pars.keys()
     assert math.isfinite(elapsed) and elapsed >= 0.0
+    assert isinstance(pars["garch_boundary"], bool)
+
+
+def test_boundary_fit_flags_clipped_or_extreme_params() -> None:
+    assert is_boundary_fit(omega=-0.01, alpha=0.1, beta=0.9) is True
+    assert is_boundary_fit(omega=9.21, alpha=0.1, beta=0.9) is True
+    assert is_boundary_fit(omega=0.05, alpha=0.0, beta=0.9) is True
+    assert is_boundary_fit(omega=0.05, alpha=1.0, beta=0.9) is True
+    assert is_boundary_fit(omega=0.05, alpha=0.1, beta=0.98) is True
+    assert is_boundary_fit(omega=0.05, alpha=0.1, beta=0.90) is False

@@ -1,4 +1,4 @@
-"""Tests for the attention layer."""
+"""Tests for the forecasting layer."""
 
 from __future__ import annotations
 
@@ -7,59 +7,45 @@ import pandas as pd
 import torch
 
 from forecast_vol.attention.data import MinuteDataset, chrono_split
-from forecast_vol.attention.model import Predictor
+from forecast_vol.attention.model import ForecastMLP, Predictor
 
 
-# --------------------------------------------------------------------------- #
-# Predictor forward pass
-# --------------------------------------------------------------------------- #
 def test_predictor_forward() -> None:
-    """Predictor must accept [B,F] input and return [B,1] output without NaNs."""
-    B, F = 8, 16 # noqa N806
-    x = torch.randn(B, F)
-    net = Predictor(
-        inp_dim=F,
-        d_model=32,
-        n_heads=2,
-        n_layers=1,
-        ff_dim=64,
-        dropout=0.0,
-    )
+    """The MLP accepts [B,F] input and returns finite non-negative [B,1] output."""
+    batch, feats = 8, 16
+    x = torch.randn(batch, feats)
+    net = Predictor(inp_dim=feats, hidden_dim=32, n_layers=1, dropout=0.0)
     y = net(x)
-
-    assert y.shape == (B, 1)
+    assert y.shape == (batch, 1)
     assert torch.isfinite(y).all()
+    assert torch.all(y >= 0)
 
 
-# --------------------------------------------------------------------------- #
-# chrono_split ordering & sizes
-# --------------------------------------------------------------------------- #
 def test_chrono_split_order() -> None:
-    """train < val < test chronologically and sizes add up."""
     n = 100
-    df = pd.DataFrame({"t": np.arange(n), "rv_fwd": np.random.rand(n)})
-    tr, va, te = chrono_split(df)
-
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"t": np.arange(n), "rv_fwd": rng.random(n)})
+    tr, va, te = chrono_split(df, val_frac=0.15, test_frac=0.10)
     assert len(tr) + len(va) + len(te) == n
     assert tr["t"].iloc[-1] < va["t"].iloc[0] < te["t"].iloc[0]
 
 
-# --------------------------------------------------------------------------- #
-# MinuteDataset basic indexing
-# --------------------------------------------------------------------------- #
 def test_minute_dataset_getitem() -> None:
-    """Dataset returns float32 arrays with expected shapes."""
     feats = ["f0", "f1"]
+    rng = np.random.default_rng(1)
     df = pd.DataFrame(
         {
-            "f0": np.random.rand(10),
-            "f1": np.random.rand(10),
-            "rv_fwd": np.random.rand(10),
+            "f0": rng.random(10),
+            "f1": rng.random(10),
+            "rv_fwd": rng.random(10),
         }
     )
     ds = MinuteDataset(df, feats, "rv_fwd")
-
     assert len(ds) == 10
     x, y = ds[0]
     assert x.dtype == np.float32 and y.dtype == np.float32
     assert x.shape == (len(feats),) and y.shape == (1,)
+
+
+def test_forecast_mlp_alias() -> None:
+    assert Predictor is ForecastMLP

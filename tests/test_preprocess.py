@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -11,19 +13,12 @@ import forecast_vol.preprocess.basic_features as bf
 from forecast_vol.preprocess.build_dataset import _apply_pipe
 
 
-# --------------------------------------------------------------------------- #
-# Minimal NYSE calendar fixture
-# --------------------------------------------------------------------------- #
 @pytest.fixture(autouse=True)
 def _patch_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    Provide a toy (two-minute) trading session so the helpers don't try to
-    load the real JSON calendar.
-    """
+    """Provide a toy trading session so helpers do not need generated JSON."""
     day = "2024-06-03"
     open_ms = 0
-    close_ms = 2 * 60_000  # two one-minute bars
-
+    close_ms = 2 * 60_000
     monkeypatch.setattr(bf, "CAL", {day: (open_ms, close_ms)}, raising=False)
     monkeypatch.setattr(
         bf,
@@ -33,11 +28,7 @@ def _patch_calendar(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Dummy two-row minute frame
-# --------------------------------------------------------------------------- #
 def _dummy_minutes() -> pl.DataFrame:
-    """Return a minimal DataFrame with the core OHLCV columns."""
     return pl.DataFrame(
         {
             "t": [0, 60_000],
@@ -55,16 +46,11 @@ def _dummy_minutes() -> pl.DataFrame:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Tests
-# --------------------------------------------------------------------------- #
 def test_apply_pipe_roundtrip() -> None:
-    """_apply_pipe must preserve row-count and add all expected columns."""
     df = _dummy_minutes()
     out = _apply_pipe(df)
 
     assert out.height == df.height
-
     expected_cols = {
         "active_prev",
         "active_next",
@@ -84,11 +70,17 @@ def test_apply_pipe_roundtrip() -> None:
 
 
 def test_feature_dependency_order() -> None:
-    """Ensure helper ordering satisfies downstream dependencies."""
     names = [fn.__name__ for fn in bf.PIPE]
-
-    # log_ret required before rv
     assert names.index("add_log_return") < names.index("add_realised_var")
-
-    # rv must precede vov
     assert names.index("add_realised_var") < names.index("add_vov")
+
+
+def test_import_basic_features_without_calendar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Importing basic_features must not require the generated calendar JSON."""
+    missing = Path("data/processed/does-not-exist-calendar.json")
+    monkeypatch.setattr(bf, "_configured_calendar_path", lambda: missing)
+    reloaded = importlib.reload(bf)
+    assert reloaded.CAL is None
+    assert not missing.exists()
