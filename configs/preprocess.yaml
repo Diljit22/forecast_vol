@@ -4,6 +4,7 @@ paths:
   restricted_out  : data/interim/restricted
   resampled_out   : data/interim/resampled
   interim_out     : data/interim/preprocessed.parquet
+  history_out     : data/interim/history.parquet
   reports_dir     : reports/preprocess
   artifacts_dir   : artifacts/preprocess
 

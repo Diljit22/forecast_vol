@@ -41,11 +41,13 @@ import polars as pl
 import yaml
 from tqdm import tqdm
 
+from forecast_vol.paths import repo_path
+
 # --------------------------------------------------------------------------- #
 # Configuration & global constants
 # --------------------------------------------------------------------------- #
 
-_CFG_PATH = Path("configs/preprocess.yaml")
+_CFG_PATH = repo_path("configs", "preprocess.yaml")
 _CFG = yaml.safe_load(_CFG_PATH.read_text())
 _PATHS = _CFG["paths"]
 ONE_MIN_MS: int = 60_000
@@ -263,9 +265,24 @@ def restrict_all(debug: bool = False):
     tuple
         (ticker_frames, report_dataframe)
     """
-    raw_root = Path(_PATHS["raw_root"])
-    sessions = load_sessions(Path(_PATHS["calendar_json"]))
+    raw_root = repo_path(_PATHS["raw_root"])
+    calendar_path = repo_path(_PATHS["calendar_json"])
+    if not calendar_path.exists():
+        raise FileNotFoundError(
+            f"missing calendar {calendar_path}; run `make build-sessions` first"
+        )
+    if not raw_root.exists():
+        raise FileNotFoundError(
+            f"missing raw data directory {raw_root}. Place Polygon CSVs as "
+            "data/raw/<year>/{stock,etf}/<TICKER>_1m.csv"
+        )
+    sessions = load_sessions(calendar_path)
     ticker_map = discover_files(raw_root)
+    if not ticker_map:
+        raise FileNotFoundError(
+            f"no *_1m.csv files under {raw_root}. "
+            "See data/README for the expected layout."
+        )
     log.info("Found %d tickers", len(ticker_map))
 
     frames: dict[str, pl.DataFrame] = {}
@@ -320,7 +337,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         
     frames, report = restrict_all(debug=args.debug)
 
-    out_dir = Path(_PATHS["restricted_out"])
+    out_dir = repo_path(_PATHS["restricted_out"])
     out_dir.mkdir(parents=True, exist_ok=True)
     
     for tkr, df in frames.items():
@@ -328,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         
     log.info("Wrote %d parquet files -> %s", len(frames), out_dir)
 
-    report_path = Path(_PATHS["reports_dir"]) / "restrict_gap_report.csv"
+    report_path = repo_path(_PATHS["reports_dir"]) / "restrict_gap_report.csv"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report.to_csv(report_path, index=False)
     log.info("Wrote gap report      -> %s", report_path)

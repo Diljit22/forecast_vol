@@ -30,7 +30,6 @@ Public API
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
@@ -40,28 +39,33 @@ import polars as pl
 import yaml
 from tqdm import tqdm
 
+from forecast_vol.paths import repo_path
+from forecast_vol.preprocess.calendar import load_calendar
+
 # --------------------------------------------------------------------------- #
 # Configuration & global constants
 # --------------------------------------------------------------------------- #
 
-_CFG_PATH = Path("configs/preprocess.yaml")
+_CFG_PATH = repo_path("configs", "preprocess.yaml")
 _CFG = yaml.safe_load(_CFG_PATH.read_text())
 _PATHS = _CFG["paths"]
 EPS = float(_CFG["params"]["epsilon_percent"])
-RNG = np.random.default_rng()
+RNG = np.random.default_rng(7)
 ONE_MIN_MS: int = 60_000
 
-SRC_DIR = Path(_PATHS["restricted_out"])
-DST_DIR = Path(_PATHS["resampled_out"])
-REPORT_DIR = Path(_PATHS["reports_dir"])
-REPORT_DIR.mkdir(parents=True, exist_ok=True)
+SRC_DIR = repo_path(_PATHS["restricted_out"])
+DST_DIR = repo_path(_PATHS["resampled_out"])
+REPORT_DIR = repo_path(_PATHS["reports_dir"])
 
-# NYSE calendar
-_CAL_JS = Path(_PATHS["calendar_json"])
-_raw_cal = json.loads(_CAL_JS.read_text())
-CAL: dict[str, tuple[int, int]] = {
-    d: (span[0], span[1]) for d, span in _raw_cal.items()
-    }
+CAL: dict[str, tuple[int, int]] | None = None
+
+
+def get_calendar() -> dict[str, tuple[int, int]]:
+    """Load the NYSE calendar on first use."""
+    global CAL
+    if CAL is None:
+        CAL = load_calendar(repo_path(_PATHS["calendar_json"]))
+    return CAL
 
 # Logging 
 log = logging.getLogger(__name__.split(".")[-1])
@@ -77,9 +81,10 @@ log.setLevel(logging.INFO)
 
 def _minute_grid(days: list[str]) -> pl.Series:
     """Return the expected epoch-ms grid for a collection of trading days."""
+    calendar = get_calendar()
     buf: list[int] = []
     for d in days:
-        o, c = CAL[d]
+        o, c = calendar[d]
         buf.extend(range(o, c, ONE_MIN_MS))
     return pl.Series(buf, dtype=pl.Int64)
 
@@ -224,8 +229,10 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     files = sorted(SRC_DIR.glob("*.parquet"))
     if not files:
-        log.error("No parquet in %s", SRC_DIR)
-        return
+        raise FileNotFoundError(
+            f"no restricted parquet in {SRC_DIR}; run `make restrict` first"
+        )
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
     iterator = files
     if args.debug:
@@ -249,6 +256,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if not args.debug and stats["gaps_filled"] == 0:
             log.info("%s - no gaps", stats["ticker"])
 
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(rows_report).write_csv(REPORT_DIR / "resample_gap_report.csv")
     log.info("Resampling complete. Output -> %s", DST_DIR)
 

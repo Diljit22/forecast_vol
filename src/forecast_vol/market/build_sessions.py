@@ -39,18 +39,20 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from forecast_vol.paths import repo_path
+
 # --------------------------------------------------------------------------- #
 # Configuration & global constants
 # --------------------------------------------------------------------------- #
 
-_CFG_PATH = Path("configs/market_sessions.yaml")
+_CFG_PATH = repo_path("configs", "market_sessions.yaml")
 _CFG = yaml.safe_load(_CFG_PATH.read_text())
 _PATHS = _CFG["paths"]
-_EXCEPTIONS_YAML = Path(_PATHS["exceptions_yaml"])
-_ACTIVE_JSON = Path(_PATHS["active_sessions_json"])
+_EXCEPTIONS_YAML = repo_path(_PATHS["exceptions_yaml"])
+_ACTIVE_JSON = repo_path(_PATHS["active_sessions_json"])
 
-REPORT_DIR = Path(_PATHS["reports_dir"])
-ART_DIR = Path(_PATHS["artifacts_dir"])
+REPORT_DIR = repo_path(_PATHS["reports_dir"])
+ART_DIR = repo_path(_PATHS["artifacts_dir"])
 REPORT_DIR.mkdir(parents=True, exist_ok=True)
 ART_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -159,6 +161,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.debug:
         log.setLevel(logging.DEBUG)
 
+    if not _EXCEPTIONS_YAML.exists():
+        raise FileNotFoundError(
+            f"missing NYSE exceptions file: {_EXCEPTIONS_YAML}"
+        )
     holidays, half_days = _read_exceptions(_EXCEPTIONS_YAML)
     cal = build_session_calendar(START_DATE, END_DATE, holidays, half_days)
 
