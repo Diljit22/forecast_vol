@@ -51,11 +51,18 @@ WINDOW = int(_CFG["gnn"]["correlation_window"])
 DEVICE = str(_CFG["gnn"]["device"])
 
 BEST_FP = Path(_PATHS["reports_dir"]) / "best_params.yaml"
-BEST = yaml.safe_load(BEST_FP.read_text())
 
 SRC_PARQ = Path(_PATHS["hmm_out"])
 DST_DIR = Path("data/interim/synergy_daily")
-DST_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def load_best_params() -> dict:
+    """Load GNN hyperparameters written by the optional search step."""
+    if not BEST_FP.exists():
+        raise FileNotFoundError(
+            f"missing {BEST_FP}; run the optional GNN search before snapshots"
+        )
+    return yaml.safe_load(BEST_FP.read_text())
 
 # Logger
 log = logging.getLogger("gnn_snap")
@@ -96,6 +103,8 @@ def main(argv: list[str] | None = None) -> None:
             df["dt"].dt.strftime("%Y-%m-%d").alias("day")
         )
 
+    DST_DIR.mkdir(parents=True, exist_ok=True)
+    best = load_best_params()
     log.info("Building daily embeddings (window=%d)", args.window)
     for day, grp in _iter_days(df):
         dfs = {
@@ -118,12 +127,12 @@ def main(argv: list[str] | None = None) -> None:
             .sort("ticker")
         )
 
-        data = gnn_data(symbols, corr, stats, BEST["thr"])
+        data = gnn_data(symbols, corr, stats, best["thr"])
         emb, _ = train_once(
             data,
-            hidden_dim=BEST["hidden_dim"],
-            layers=BEST["layers"],
-            lr=BEST["lr"],
+            hidden_dim=best["hidden_dim"],
+            layers=best["layers"],
+            lr=best["lr"],
             epochs=EPOCHS,
             device=DEVICE if torch.cuda.is_available() else "cpu",
         )

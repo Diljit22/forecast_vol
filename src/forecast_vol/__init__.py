@@ -5,9 +5,9 @@ Sub-packages:
 -------------
     market      : Market session utilities for NYSE calendar
     preprocess  : Minute-level cleaning and feature engineering
-    stochastic  : Wavelet, EGARCH, and RFSV feature fits
-    synergy     : Regime labelling + GNN correlation model
-    attention   : Transformer model for RV forecasting
+    stochastic  : Wavelet fractal dimension, EGARCH, and log-RV roughness
+    synergy     : Experimental HMM labels and correlation GCN
+    attention   : Feature MLP for realized-variance forecasting
 """
 
 from __future__ import annotations

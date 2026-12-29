@@ -193,6 +193,33 @@ def main(argv: Sequence[str] | None = None) -> None:
     summary.write_csv(csv_fp)
     log.info("Summary CSV      -> %s", csv_fp)
 
+    collapse_rows = []
+    count_cols = [c for c in summary.columns if c != "ticker"]
+    for row in summary.iter_rows(named=True):
+        counts = [int(row[c] or 0) for c in count_cols]
+        total = sum(counts) or 1
+        shares = [c / total for c in counts]
+        collapsed = min(shares) < 0.01 or max(shares) > 0.90
+        collapse_rows.append(
+            {
+                "ticker": row["ticker"],
+                "min_share": min(shares),
+                "max_share": max(shares),
+                "collapsed": collapsed,
+            }
+        )
+    collapse = pl.DataFrame(collapse_rows)
+    collapse.write_csv(REPORT_DIR / "hmm_collapse.csv")
+    n_collapsed = int(collapse["collapsed"].sum())
+    if n_collapsed:
+        log.warning(
+            "HMM regime labels collapsed for %d/%d tickers. "
+            "Do not treat these labels as working regime detection. See %s",
+            n_collapsed,
+            collapse.height,
+            REPORT_DIR / "hmm_collapse.csv",
+        )
+
 
 if __name__ == "__main__":
     main()

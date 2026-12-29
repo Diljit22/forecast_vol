@@ -47,7 +47,7 @@ from arch.utility.exceptions import ConvergenceWarning as _CW  #noqa N814
 
 from .egarch import fit_student_t_egarch
 from .fractal import fractal_dim_wavelet
-from .rfsv import fit_rfsf
+from .rfsv import estimate_hurst
 
 # --------------------------------------------------------------------------- #
 # Configuration & global constants
@@ -104,8 +104,8 @@ def _worker(sym: str, pdf: pl.DataFrame) -> tuple[dict[str, Any], dict[str, Any]
     gpars, t_g = fit_student_t_egarch(ret_z, MAX_RETRIES)
     feat.update(gpars)
     
-    # rfsv
-    feat.update(fit_rfsf(rv, RFSF_SUB, fract_dim))
+    # moment-scaling roughness of log RV; not an RFSV MLE
+    feat.update(estimate_hurst(rv, sub=RFSF_SUB))
 
     timing = {
         "ticker": sym,
@@ -153,16 +153,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     time_df = pl.DataFrame(times).sort("ticker")
     wide = feat_df.join(time_df, on="ticker")
 
-    feat_df = (
-        feat_df
-        .with_columns(
-            pl.col("garch_alpha").clip(0.0, 1.0).alias("garch_alpha_clip")
-        )
-        .with_columns(
-            pl.col("garch_alpha").log1p().alias("garch_alpha_log")
-        )
-        .drop("garch_llf")
+    garch_cols = [
+        "garch_omega",
+        "garch_alpha",
+        "garch_beta",
+        "garch_df",
+    ]
+    feat_df = feat_df.with_columns(
+        [
+            pl.when(pl.col("garch_boundary"))
+            .then(None)
+            .otherwise(pl.col(col))
+            .alias(col)
+            for col in garch_cols
+        ]
     )
+    feat_df = feat_df.drop("garch_llf")
 
     
     o_min = feat_df["garch_omega"].min()
@@ -182,16 +188,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.debug:
         for r in feats:
             log.debug(
-                "%s fract=%.3f beta=%.3f H=%.2f ok=%s",
+                "%s fract=%.3f beta=%.3f H=%.2f ok=%s boundary=%s",
                 r["ticker"],
                 r["fract_dim"],
                 r["garch_beta"],
-                r["rfsf_H"],
+                r["hurst_H"],
                 r["garch_ok"],
+                r["garch_boundary"],
             )
 
     # histograms
-    for col in ["fract_dim", "garch_beta", "rfsf_H"]:
+    for col in ["fract_dim", "garch_beta", "hurst_H"]:
         vals = feat_df[col].drop_nulls().to_numpy()
         plt.clf()
         plt.hist(vals, bins=20, edgecolor="k")

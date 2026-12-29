@@ -1,16 +1,13 @@
 """
-Fit RFSV (Rough Fractional Stochastic Volatility) via MLE.
+Estimate the roughness of log realized variance.
 
-Details
---------
-Takes a realized-variance vector, sub-samples it, and runs a bounded
-L-BFGS-B optimization of the negative log-likelihood under the assumption
-that log-RV increments are i.i.d. Normal (0, sigma**2). The initial guess for
-H is (fractal dimension / 2); sigma is the empirical stdev of log-increments.
+The previous Gaussian likelihood for log-RV increments did not depend on H.
+This module instead estimates H from the scaling of absolute moments:
 
-Public API
-----------
-- fit_rfsf : return H, sigma, and a success flag
+    m(q, lag) = mean(|log RV[t+lag] - log RV[t]|^q) ~ lag^{q H}
+
+H is half the slope of log m(2, lag) against log(lag), clipped to (0, 1).
+This is a roughness diagnostic, not a full RFSV maximum-likelihood fit.
 """
 
 from __future__ import annotations
@@ -18,11 +15,39 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-import scipy.optimize as opt
 
-# --------------------------------------------------------------------------- #
-# Core function
-# --------------------------------------------------------------------------- #
+
+def estimate_hurst(
+    rv: np.ndarray,
+    sub: int = 1,
+    lags: tuple[int, ...] = (1, 2, 4, 8, 16),
+    q: float = 2.0,
+    eps: float = 1e-8,
+) -> dict[str, Any]:
+    """Estimate H from moment scaling of log-RV increments."""
+    series = np.asarray(rv, dtype=np.float64)[:: max(int(sub), 1)]
+    logv = np.log(np.clip(series, eps, None))
+    usable = [lag for lag in lags if lag < logv.size - 2]
+    if len(usable) < 2:
+        return {"hurst_H": np.nan, "hurst_ok": False}
+
+    xs: list[float] = []
+    ys: list[float] = []
+    for lag in usable:
+        incr = np.abs(logv[lag:] - logv[:-lag]) ** q
+        moment = float(np.mean(incr))
+        if moment <= 0 or not np.isfinite(moment):
+            continue
+        xs.append(float(np.log(lag)))
+        ys.append(float(np.log(moment)))
+
+    if len(xs) < 2:
+        return {"hurst_H": np.nan, "hurst_ok": False}
+
+    slope, _ = np.polyfit(np.asarray(xs), np.asarray(ys), 1)
+    hurst = float(np.clip(slope / q, 0.01, 0.99))
+    return {"hurst_H": hurst, "hurst_ok": bool(np.isfinite(hurst))}
+
 
 def fit_rfsf(
     rv: np.ndarray,
@@ -30,51 +55,16 @@ def fit_rfsf(
     fract_dim: float,
     eps: float = 1e-8,
 ) -> dict[str, Any]:
+    """Compatibility wrapper around the moment-scaling Hurst estimator.
+
+    `fract_dim` is ignored. The old Gaussian likelihood did not identify H.
     """
-    Perform RFSV MLE on a sub-sampled realized-variance series.
-
-    Parameters
-    ----------
-    rv
-        Realized-variance series.
-    sub
-        Sub-sampling interval for the log-RV.
-    fract_dim
-        Fractal dimension computed from RV series.
-    eps
-        Small constant to avoid log(0) and division by 0.
-
-    Returns
-    -------
-    dict
-        Keys are: rfsf_H, rfsf_sigma, rfsf_ok.
-    """
-    logv = np.log(rv[::sub] + eps)
-    dv = np.diff(logv)
-    if dv.size < 10:
-        return {"rfsf_H": np.nan, "rfsf_sigma": np.nan, "rfsf_ok": False}
-
-    # initialize H = fract_dim/2, sigma = std(dv)
-    H0 = max(0.05, min(0.95, fract_dim / 2)) #noqa N806
-    s0 = float(np.std(dv) or eps)
-    n = dv.size
-
-    def _nll(params: np.ndarray) -> float:
-        H, sig = params #noqa N806
-        if not (0 < H < 1 and sig > 0):
-            return np.inf
-        var = sig**2
-        return 0.5 * (n * np.log(2 * np.pi * var) + dv @ dv / var)
-
-    res = opt.minimize(
-        _nll,
-        (H0, s0),
-        bounds=[(0.01, 0.99), (eps, None)],
-        method="L-BFGS-B",
-        )
-    
+    del fract_dim, eps
+    out = estimate_hurst(rv, sub=sub)
     return {
-        "rfsf_H": float(res.x[0]),
-        "rfsf_sigma": float(res.x[1]),
-        "rfsf_ok": bool(res.success),
-        }
+        "rfsf_H": out["hurst_H"],
+        "rfsf_sigma": float(np.nanstd(np.diff(np.log(np.clip(rv[:: max(int(sub), 1)], 1e-8, None))))),
+        "rfsf_ok": out["hurst_ok"],
+        "hurst_H": out["hurst_H"],
+        "hurst_ok": out["hurst_ok"],
+    }
