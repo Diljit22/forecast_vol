@@ -8,17 +8,22 @@ that sample needs:
 - `SPY_1m.csv`, `AAPL_1m.csv`
 - `calendar.json`
 
-The sample is enough to run `python -m forecast_vol.demo`. No Polygon
+The sample is enough to run `python -m forecast_vol.demo`. No market-data
 credentials are required.
 
 ## Real bars
 
-To evaluate the model on market data:
+The 2026 study uses Alpaca SIP minute bars. Copy `.env.example` to `.env`
+and fill in `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY`, then:
 
-1. Download minute bars and name them `<TICKER>_1m.csv`.
-2. Place them under `data/raw/<year>/stock/` or `data/raw/<year>/etf/`.
-3. Run `make pipeline`.
+```bash
+python scripts/download_alpaca.py
+make pipeline
+```
+
+The download script writes `data/raw/<year>/{stock,etf}/<TICKER>_1m.csv`.
+Any other source is fine if the files use that layout and the same columns.
 
 `data/external/market_hours/exceptions.yaml` is committed so
-`make build-sessions` can build the 2023-2024 calendar. Generated files
-under `data/raw/`, `data/interim/`, and `data/processed/` are gitignored.
+`make build-sessions` can build the 2026 calendar. Generated files under
+`data/raw/`, `data/interim/`, and `data/processed/` are gitignored.

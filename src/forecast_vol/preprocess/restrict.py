@@ -12,7 +12,7 @@ gap statistics.
 Configuration (configs/preprocess.yaml)
 ---------------------------------------
 paths.raw_root        : data/raw
-paths.calendar_json   : data/processed/nyse_2023-2024.json
+paths.calendar_json   : data/processed/nyse_2026.json
 paths.restricted_out  : data/interim/restricted
 paths.reports_dir     : reports/preprocess
 
@@ -273,7 +273,7 @@ def restrict_all(debug: bool = False):
         )
     if not raw_root.exists():
         raise FileNotFoundError(
-            f"missing raw data directory {raw_root}. Place Polygon CSVs as "
+            f"missing raw data directory {raw_root}. Place minute CSVs as "
             "data/raw/<year>/{stock,etf}/<TICKER>_1m.csv"
         )
     sessions = load_sessions(calendar_path)

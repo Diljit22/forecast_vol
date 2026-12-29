@@ -32,6 +32,7 @@ dependencies = [
   "tqdm>=4.67",
   "pyarrow>=19.0,<20",
   "polars>=1.27,<1.28",
+  "requests>=2.32,<3",
 ]
 
 [project.optional-dependencies]
